@@ -1,0 +1,40 @@
+# Fly.io production deployment config (~$5/mo with a 1 GB persistent volume for Parquet + SQLite).
+# Replace `app` with your unique Fly app name before running `fly deploy`.
+
+app = "financial-models-arena"
+primary_region = "sjc"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  ARENA_HOST = "0.0.0.0"
+  PORT = "8080"
+  ARENA_DATA_DIR = "/mnt/arena/data"
+  ARENA_RUNS_DIR = "/mnt/arena/runs"
+  ARENA_ALLOW_SERVER_KEYS = "false"
+  ARENA_PUBLIC_DATA_PREVIEW = "false"
+  ARENA_MAX_CONCURRENT_RUNS = "2"
+
+[mounts]
+  source = "arena_data"
+  destination = "/mnt/arena"
+  initial_size = "1gb"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/api/health"
+
+[[vm]]
+  memory = "1gb"
+  cpu_kind = "shared"
+  cpus = 1

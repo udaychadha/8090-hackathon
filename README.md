@@ -1,5 +1,7 @@
 # Financial Models In the Arena
 
+> **Rust Rewrite (`rust-rewrite` branch):** The backend, deterministic 5-eval harness, sandboxed Rhai quant strategy engine, English prompt-to-backtest Intake flow, and BYOK support are implemented in [`arena/`](arena/) as a single static Rust binary that also serves [`web/dist`](web/). See [docs/DEPLOY.md](docs/DEPLOY.md) to run locally or deploy to Fly.io / Docker.
+
 Licensed under the [MIT License](LICENSE). Original project code, documentation,
 tests and project-owned design assets are covered. Dependencies and external
 papers/data retain their own terms; see [third-party notices](THIRD_PARTY_NOTICES.md),

@@ -12,6 +12,7 @@ import { RunPage, NewRunPage } from "./pages/Runs";
 import { LeaderboardPage, TearsheetPage, GraveyardPage } from "./pages/Results";
 import { EvalsPage } from "./pages/Evals";
 import { DataPage } from "./pages/Data";
+import { PlaygroundPage } from "./pages/Playground";
 
 function stored(key: string, fallback: string) {
   try {
@@ -43,6 +44,7 @@ function Header() {
         </Link>
         <nav className="nav" aria-label="Primary">
           <NavLink to="/new">New run</NavLink>
+          <NavLink to="/playground">Playground</NavLink>
           <NavLink to="/runs">Run</NavLink>
           <NavLink
             to="/leaderboard"
@@ -133,6 +135,7 @@ export default function App() {
           <Routes>
             <Route path="/" element={<RunPage />} />
             <Route path="/new" element={<NewRunPage />} />
+            <Route path="/playground" element={<PlaygroundPage />} />
             <Route path="/runs" element={<RunPage />} />
             <Route path="/runs/:runId" element={<RunPage />} />
             <Route path="/leaderboard" element={<LeaderboardPage />} />

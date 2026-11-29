@@ -7,6 +7,13 @@ import {
 } from "react-router-dom";
 import { api, subscribeRun } from "../api";
 import {
+  DEFAULT_MODELS,
+  loadByok,
+  saveByok,
+  type ByokConfig,
+  type LlmProvider,
+} from "../byok";
+import {
   auditSuffix,
   formatDate,
   formatNumber,
@@ -15,7 +22,7 @@ import {
   mergeEvents,
 } from "../evidence";
 import { useResource } from "../hooks";
-import type { Event, RunSummary } from "../types";
+import type { Event, IntakeReply, ObjectData, RunSummary } from "../types";
 import { ArtifactLinks } from "../components/Artifacts";
 import {
   AuditToggle,
@@ -543,12 +550,56 @@ function RunDetailPage({
   );
 }
 
+const STARTER_PROMPTS = [
+  {
+    label: "Vol-scaled ETF trend",
+    prompt:
+      "Daily volatility-scaled momentum across SPY, QQQ, TLT, and GLD. Go long assets with positive 60-day return and short negative ones, weighted inversely by 20-day volatility.",
+  },
+  {
+    label: "Tech RSI mean reversion",
+    prompt:
+      "Daily mean-reversion strategy on AAPL, MSFT, NVDA, AMZN, GOOGL, META. Buy oversold stocks when 14-day RSI drops below 30 and exit or short when RSI exceeds 70, equal-weighted.",
+  },
+  {
+    label: "Intraday SPY/QQQ EMA cross",
+    prompt:
+      "1-minute intraday trend-following on SPY and QQQ using a fast 15-minute EMA crossing a slow 60-minute EMA, flattening exposure near the session close.",
+  },
+];
+
 export function NewRunPage() {
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
+
+  // BYOK state (sessionStorage only; never persisted server-side)
+  const [byok, setByok] = useState<ByokConfig>(() => loadByok());
+  const [showKey, setShowKey] = useState(false);
+
+  // English Intake state (prompt -> StrategySpec -> live backtest)
+  const [prompt, setPrompt] = useState("");
+  const [sessionId, setSessionId] = useState<string | undefined>(undefined);
+  const [chat, setChat] = useState<{ role: "user" | "assistant"; text: string }[]>(
+    [],
+  );
+  const [intakeReply, setIntakeReply] = useState<IntakeReply | null>(null);
+  const [intakeBusy, setIntakeBusy] = useState(false);
+  const [intakeError, setIntakeError] = useState<string | null>(null);
+  const [specBusy, setSpecBusy] = useState(false);
+
   const navigate = useNavigate();
+
+  function updateByok(patch: Partial<ByokConfig>) {
+    const next: ByokConfig = { ...byok, ...patch };
+    if (patch.provider && patch.provider !== byok.provider) {
+      next.model = DEFAULT_MODELS[patch.provider][0];
+    }
+    setByok(next);
+    saveByok(next);
+  }
+
   function selectFile(candidate: File | undefined) {
     setError(null);
     if (!candidate) return;
@@ -564,6 +615,7 @@ export function NewRunPage() {
     }
     setFile(candidate);
   }
+
   async function submit() {
     if (!file || busy) return;
     setBusy(true);
@@ -578,15 +630,55 @@ export function NewRunPage() {
       setBusy(false);
     }
   }
+
+  async function sendIntake(overrideMessage?: string) {
+    const message = (overrideMessage ?? prompt).trim();
+    if (!message || intakeBusy) return;
+    setIntakeBusy(true);
+    setIntakeError(null);
+    setChat((prev) => [...prev, { role: "user", text: message }]);
+    setPrompt("");
+    try {
+      const reply = await api.intake(message, sessionId);
+      setSessionId(reply.session_id);
+      setIntakeReply(reply);
+      setChat((prev) => [...prev, { role: "assistant", text: reply.reply }]);
+    } catch (e) {
+      setIntakeError(
+        e instanceof Error ? e.message : "Could not draft strategy spec.",
+      );
+    } finally {
+      setIntakeBusy(false);
+    }
+  }
+
+  async function launchSpecRun() {
+    if (!intakeReply?.spec_id || !intakeReply.spec || specBusy) return;
+    setSpecBusy(true);
+    setIntakeError(null);
+    try {
+      const result = await api.startSpecRun(
+        intakeReply.spec_id,
+        intakeReply.spec as unknown as ObjectData,
+      );
+      navigate(`/runs/${result.run_id}`);
+    } catch (e) {
+      setIntakeError(
+        e instanceof Error ? e.message : "Could not launch arena run.",
+      );
+      setSpecBusy(false);
+    }
+  }
+
   return (
     <>
       <PageTitle title="New run" />
       <div className="flow-strip" aria-label="Factory flow">
-        <div className="current">
+        <div className={intakeReply?.spec ? "" : "current"}>
           <span className="mono">01</span> Idea
         </div>
-        <div>
-          <span className="mono">02</span> Extract
+        <div className={intakeReply?.spec ? "current" : ""}>
+          <span className="mono">02</span> Spec
         </div>
         <div>
           <span className="mono">03</span> Data check
@@ -598,7 +690,228 @@ export function NewRunPage() {
           <span className="mono">05</span> Deterministic evals
         </div>
       </div>
+
+      <section className="card" style={{ marginBottom: "1rem" }}>
+        <div className="row between">
+          <h2>Model key (BYOK)</h2>
+          <Chip>{byok.apiKey.trim() ? `${byok.provider} · ${byok.model}` : "Optional / Server default"}</Chip>
+        </div>
+        <div className="row" style={{ gap: "0.75rem", flexWrap: "wrap", alignItems: "flex-end" }}>
+          <label className="stack" style={{ gap: "0.25rem" }}>
+            <span className="caption">Provider</span>
+            <select
+              aria-label="LLM provider"
+              value={byok.provider}
+              onChange={(e) =>
+                updateByok({ provider: e.target.value as LlmProvider })
+              }
+            >
+              <option value="anthropic">Anthropic</option>
+              <option value="openai">OpenAI</option>
+            </select>
+          </label>
+          <label className="stack" style={{ gap: "0.25rem", minWidth: "220px" }}>
+            <span className="caption">Model</span>
+            <select
+              aria-label="LLM model"
+              value={byok.model}
+              onChange={(e) => updateByok({ model: e.target.value })}
+            >
+              {DEFAULT_MODELS[byok.provider].map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="stack" style={{ gap: "0.25rem", flex: 1, minWidth: "240px" }}>
+            <span className="caption">API key (kept in browser session only)</span>
+            <div className="row" style={{ gap: "0.5rem" }}>
+              <input
+                aria-label="API key"
+                type={showKey ? "text" : "password"}
+                value={byok.apiKey}
+                placeholder={
+                  byok.provider === "anthropic" ? "sk-ant-..." : "sk-..."
+                }
+                onChange={(e) => updateByok({ apiKey: e.target.value })}
+                style={{ flex: 1 }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((prev) => !prev)}
+              >
+                {showKey ? "Hide" : "Show"}
+              </button>
+              {byok.apiKey && (
+                <button
+                  type="button"
+                  onClick={() => updateByok({ apiKey: "" })}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </label>
+        </div>
+        <p className="caption" style={{ marginTop: "0.5rem" }}>
+          Browsing runs, leaderboard, graveyard, and evals is always free. Your
+          key stays in <code>sessionStorage</code>, is sent per request via HTTP
+          headers, and is never logged or saved on the server.
+        </p>
+      </section>
+
       <div className="two-col">
+        <section className="card">
+          <div className="row between">
+            <h2>Describe a strategy</h2>
+            <Chip>Prompt → Backtest</Chip>
+          </div>
+          <p className="muted">
+            Describe a trading idea in plain English. The Intake Architect turns
+            it into a testable specification, then three workers implement it in
+            sandboxed Rhai and the Rust harness runs all five deterministic
+            evals.
+          </p>
+          <div className="row" style={{ gap: "0.4rem", flexWrap: "wrap" }}>
+            {STARTER_PROMPTS.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                className="caption"
+                disabled={intakeBusy}
+                onClick={() => setPrompt(item.prompt)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          {chat.length > 0 && (
+            <div className="stack" style={{ gap: "0.5rem", marginTop: "0.5rem" }}>
+              {chat.map((turn, idx) => (
+                <div key={idx} className="notice">
+                  <span className="eyebrow">
+                    {turn.role === "user" ? "You" : "Intake Architect"}
+                  </span>
+                  <p>{turn.text}</p>
+                </div>
+              ))}
+            </div>
+          )}
+          {intakeReply?.questions && intakeReply.questions.length > 0 && (
+            <div className="spec-field">
+              <span className="eyebrow">Follow-up questions</span>
+              <ul>
+                {intakeReply.questions.map((q) => (
+                  <li key={q}>{q}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <textarea
+            aria-label="Describe a strategy"
+            rows={4}
+            value={prompt}
+            disabled={intakeBusy}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder="e.g. Daily vol-scaled 60-day momentum across SPY, QQQ, TLT, and GLD..."
+          />
+          {intakeError && <ErrorState message={intakeError} />}
+          <div className="row" style={{ gap: "0.5rem" }}>
+            <button
+              type="button"
+              className="primary"
+              disabled={!prompt.trim() || intakeBusy}
+              onClick={() => void sendIntake()}
+            >
+              {intakeBusy
+                ? "Drafting specification…"
+                : chat.length
+                  ? "Reply & refine spec"
+                  : "Draft specification"}
+            </button>
+            {chat.length > 0 && (
+              <button
+                type="button"
+                disabled={intakeBusy}
+                onClick={() => {
+                  setSessionId(undefined);
+                  setChat([]);
+                  setIntakeReply(null);
+                  setIntakeError(null);
+                }}
+              >
+                Reset
+              </button>
+            )}
+          </div>
+        </section>
+
+        <section className="card">
+          <div className="row between">
+            <h2>Review spec</h2>
+            <Chip>
+              {intakeReply?.ready ? "Ready for arena" : "Awaiting draft"}
+            </Chip>
+          </div>
+          {intakeReply?.spec ? (
+            <>
+              <h3>{intakeReply.spec.title}</h3>
+              <div className="inline-meta">
+                <Chip>{intakeReply.spec.test_type}</Chip>
+                <Chip>{intakeReply.spec.frequency} tier</Chip>
+              </div>
+              <div className="symbol-list">
+                {intakeReply.spec.universe.map((sym) => (
+                  <Chip key={sym}>{sym}</Chip>
+                ))}
+              </div>
+              <div className="spec-field">
+                <span className="eyebrow">Hypothesis</span>
+                <p>{intakeReply.spec.hypothesis}</p>
+              </div>
+              <div className="spec-field">
+                <span className="eyebrow">Rules</span>
+                <ul>
+                  {intakeReply.spec.signal_rules.map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
+              </div>
+              {intakeReply.spec.parameters &&
+                Object.keys(intakeReply.spec.parameters).length > 0 && (
+                  <div className="spec-field">
+                    <span className="eyebrow">Parameters</span>
+                    <JsonBlock value={intakeReply.spec.parameters} />
+                  </div>
+                )}
+              {intakeReply.data_needs.length > 0 && (
+                <div className="stack">
+                  {intakeReply.data_needs.map((need) => (
+                    <DataNeedRow key={need.id} need={need} />
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                className="primary"
+                disabled={!intakeReply.ready || specBusy}
+                onClick={() => void launchSpecRun()}
+              >
+                {specBusy
+                  ? "Launching arena run…"
+                  : "▷ Run strategy in arena"}
+              </button>
+            </>
+          ) : (
+            <p className="muted">
+              Draft a strategy on the left to inspect its extracted universe,
+              rules, and parameters before running the three workers and five
+              deterministic evals.
+            </p>
+          )}
+        </section>
+
         <section className="card">
           <div className="row between">
             <h2>Upload a paper</h2>
@@ -643,17 +956,9 @@ export function NewRunPage() {
           {error && <ErrorState message={error} />}
           <p className="muted">
             The extractor reads your paper into a strategy spec. Three workers
-            implement it, and the same deterministic harness judges every
-            variant.
+            implement it in sandboxed Rhai, and the deterministic Rust harness
+            judges every variant.
           </p>
-          <div className="spec-field">
-            <span className="eyebrow">Extract · LLM</span>
-            <ul>
-              <li>PDF text → recorded strategy specification</li>
-              <li>Claimed metrics read from the source</li>
-              <li>Ambiguities retained for inspection</li>
-            </ul>
-          </div>
           <button
             className="primary"
             disabled={!file || busy}
@@ -661,57 +966,18 @@ export function NewRunPage() {
           >
             {busy ? "Starting real run…" : "▷ Test in arena"}
           </button>
-          <p className="caption">
-            Starting a run uses the configured server-side models. You will
-            follow extraction, workers and evals on the Run screen.
-          </p>
         </section>
+
         <section className="card">
-          <div className="row between">
-            <h2>Describe a strategy</h2>
-            <Chip>Original</Chip>
-          </div>
-          <textarea
-            aria-label="Describe a strategy"
-            disabled
-            placeholder="Describe an idea in plain English…"
-          />
-          <Unavailable label="Send" />
+          <h2>Data coverage</h2>
           <p className="muted">
-            English intake and follow-up questions are not available yet.
-          </p>
-          <div className="spec-field">
-            <span className="eyebrow">One research path</span>
-            <p>
-              Once implemented, described ideas will enter the same data check,
-              three-worker pipeline and deterministic evals.
-            </p>
-          </div>
-        </section>
-        <section className="card">
-          <div className="row between">
-            <h2>Review spec</h2>
-            <Chip>After extraction</Chip>
-          </div>
-          <p className="muted">
-            The recorded spec appears on the Run screen after extraction. No
-            spec has been generated for this submission yet.
-          </p>
-          <Unavailable label="Edit / approve spec" />
-        </section>
-        <section className="card">
-          <h2>Data needs</h2>
-          <p className="muted">
-            Requirements are checked after extraction. Existing market data can
-            be inspected in the catalog.
+            Available market data includes 10 years of daily S&amp;P 500 + ETF
+            bars and 3 years of 1-minute intraday bars for 50 liquid stocks &amp;
+            ETFs. HOLDOUT splits remain strictly sealed.
           </p>
           <Link className="button" to="/data">
-            Manage data →
+            Inspect data catalog →
           </Link>
-          <p className="caption">
-            External-source approval, provider-key entry and event uploads are
-            not available yet.
-          </p>
         </section>
       </div>
     </>

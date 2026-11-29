@@ -40,9 +40,22 @@ export interface StrategySpec {
   universe: string[];
   frequency: string;
   signal_rules: string[];
+  entry_rules?: string[];
+  exit_rules?: string[];
+  position_sizing?: string;
+  parameters?: ObjectData;
   claimed_metrics: ObjectData;
   ambiguities: string[];
   test_type: string;
+}
+export interface IntakeReply {
+  session_id: string;
+  reply: string;
+  questions: string[];
+  ready: boolean;
+  spec_id: string | null;
+  spec: StrategySpec | null;
+  data_needs: DataNeed[];
 }
 export interface Source {
   source_id: string;
@@ -137,11 +150,56 @@ export interface Equity {
   is_end: string;
   oos_end: string;
 }
+export interface BenchmarkSummary {
+  symbol: string;
+  equity: number[];
+  is_sharpe: number | null;
+  oos_sharpe: number | null;
+  total_return: number;
+}
+export interface YearlyStat {
+  year: number;
+  trading_days: number;
+  total_return: number;
+  sharpe: number | null;
+  max_drawdown: number;
+}
+export interface PlaygroundTemplate {
+  id: string;
+  name: string;
+  description: string;
+  code: string;
+}
+export interface PlaygroundResult {
+  elapsed_ms: number;
+  frequency: string;
+  universe: string[];
+  extra: string[];
+  params: ObjectData;
+  status: string;
+  evals_passed: number;
+  verified_sharpe: number | null;
+  excess_oos_sharpe: number | null;
+  break_even_bps: number | null;
+  evals: { n: number; name: string; passed: boolean; metrics: ObjectData }[];
+  equity: Equity;
+  benchmark_spy: BenchmarkSummary | null;
+  yearly_breakdown: YearlyStat[];
+  cost_sharpes: {
+    IS: Record<string, number | null>;
+    OOS: Record<string, number | null>;
+  };
+  gross_diagnostics: GrossDiagnostics | null;
+  limitations: string[];
+}
 export interface VariantDetail extends LeaderboardRow {
   code: string | null;
   params: ObjectData | null;
   evals: EvalResult[];
   equity: Equity | null;
+  benchmark_spy?: BenchmarkSummary | null;
+  yearly_breakdown?: YearlyStat[] | null;
+  excess_oos_sharpe?: number | null;
   heal_attempts: {
     attempt: number;
     error: string;

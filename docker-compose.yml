@@ -1,0 +1,18 @@
+services:
+  arena:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      ARENA_HOST: "0.0.0.0"
+      PORT: "8080"
+      ARENA_ALLOW_SERVER_KEYS: "${ARENA_ALLOW_SERVER_KEYS:-false}"
+      ARENA_PUBLIC_DATA_PREVIEW: "${ARENA_PUBLIC_DATA_PREVIEW:-false}"
+      ARENA_MAX_CONCURRENT_RUNS: "${ARENA_MAX_CONCURRENT_RUNS:-2}"
+    volumes:
+      # Mount local Parquet market data read-only (~296 MB)
+      - ./data:/app/data:ro
+      # Mount SQLite records & generated strategies
+      - ./runs:/app/runs
+      - ./strategies:/app/strategies
+    restart: unless-stopped

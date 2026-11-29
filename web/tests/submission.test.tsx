@@ -88,4 +88,62 @@ describe("paper submission", () => {
       screen.getByRole("button", { name: "▷ Test in arena" }),
     ).toBeEnabled();
   });
+
+  it("drafts a StrategySpec from a plain-English prompt with BYOK headers and launches a run", async () => {
+    const calls: { path: string; headers: HeadersInit | undefined }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string, init: RequestInit) => {
+        calls.push({ path, headers: init.headers });
+        if (path === "/api/intake") {
+          return new Response(
+            JSON.stringify({
+              session_id: "in_test",
+              reply: "Drafted vol-scaled trend spec.",
+              questions: [],
+              ready: true,
+              spec_id: "spec_123",
+              spec: {
+                paper_id: "spec_123",
+                title: "Vol-Scaled ETF Trend",
+                category: "described",
+                hypothesis: "Trend persists across liquid ETFs.",
+                universe: ["SPY", "QQQ"],
+                frequency: "1day",
+                signal_rules: ["Long positive 60d momentum"],
+                claimed_metrics: {},
+                ambiguities: [],
+                test_type: "original",
+              },
+              data_needs: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ run_id: "r_prompt_run" }), {
+          status: 202,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    page();
+    fireEvent.change(screen.getByLabelText("API key"), {
+      target: { value: "sk-ant-test-key" },
+    });
+    fireEvent.change(screen.getByLabelText("Describe a strategy"), {
+      target: { value: "Vol-scaled momentum on SPY and QQQ" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Draft specification" }),
+    );
+    await screen.findByText("Vol-Scaled ETF Trend");
+    fireEvent.click(
+      screen.getByRole("button", { name: "▷ Run strategy in arena" }),
+    );
+    await screen.findByText("Opened r_prompt_run");
+    expect(calls.map((c) => c.path)).toEqual(["/api/intake", "/api/runs"]);
+    expect(
+      (calls[0].headers as Record<string, string>)["X-LLM-API-Key"],
+    ).toBe("sk-ant-test-key");
+  });
 });

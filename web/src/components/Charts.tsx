@@ -1,4 +1,4 @@
-import type { DatasetPreview, Equity } from "../types";
+import type { BenchmarkSummary, DatasetPreview, Equity } from "../types";
 import { Empty } from "./common";
 import { InteractiveChart } from "./InteractiveChart";
 import type { ChartPoint } from "./InteractiveChart";
@@ -16,9 +16,11 @@ function change(value: number, base: number | undefined) {
 }
 export function EquityChart({
   equity,
+  benchmark = null,
   title = "Equity",
 }: {
   equity: Equity | null;
+  benchmark?: BenchmarkSummary | null;
   title?: string;
 }) {
   if (!equity || !equity.dates.length)
@@ -34,14 +36,26 @@ export function EquityChart({
     )
   )
     return <Empty>The recorded equity curve is incomplete.</Empty>;
+  const hasSpy =
+    benchmark != null &&
+    benchmark.equity.length === equity.dates.length &&
+    benchmark.equity.every((v) => Number.isFinite(v));
   const points: ChartPoint[] = equity.dates.map((date, i) => ({
     time: Date.parse(date),
     date: date.slice(0, 10),
     label: date.slice(0, 10),
-    values: [equity.gross[i], equity.net[i]],
+    values: hasSpy
+      ? [equity.gross[i], equity.net[i], benchmark!.equity[i]]
+      : [equity.gross[i], equity.net[i]],
     details: [
       ["Gross · index", number(equity.gross[i])],
       ["Net · index", number(equity.net[i])],
+      ...(hasSpy
+        ? ([[`${benchmark!.symbol} control · index`, number(benchmark!.equity[i])]] as [
+            string,
+            string,
+          ][])
+        : []),
       ["Net from first point", change(equity.net[i], equity.net[0])],
       ["Net Δ previous point", change(equity.net[i], equity.net[i - 1])],
       ["Gross − net · index", number(equity.gross[i] - equity.net[i])],
@@ -49,7 +63,7 @@ export function EquityChart({
   }));
   return (
     <InteractiveChart
-      key={`${title}:${equity.dates[0]}:${equity.dates.at(-1)}`}
+      key={`${title}:${equity.dates[0]}:${equity.dates.at(-1)}:${hasSpy ? "spy" : "plain"}`}
       model={{
         title,
         kind: "equity",
@@ -58,6 +72,9 @@ export function EquityChart({
         series: [
           { label: "gross", className: "line-gross" },
           { label: "net of 5 bps", className: "line-net" },
+          ...(hasSpy
+            ? [{ label: `${benchmark!.symbol} buy & hold`, className: "line-gross" }]
+            : []),
         ],
         isEnd: equity.is_end,
         caption:

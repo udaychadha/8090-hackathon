@@ -402,11 +402,32 @@ export function TearsheetPage() {
       <section className="card">
         <div className="row between">
           <h2>Equity</h2>
+          {variant.code?.includes("fn generate_signals") && (
+            <Link
+              className="button"
+              to="/playground"
+              state={{ code: variant.code }}
+            >
+              Open in Playground →
+            </Link>
+          )}
         </div>
         <EquityChart
           equity={variant.equity}
+          benchmark={variant.benchmark_spy ?? null}
           title={`${variant.source_title} · ${variant.variant} · Equity`}
         />
+        {variant.benchmark_spy && (
+          <p className="caption">
+            Control ({variant.benchmark_spy.symbol} buy &amp; hold, excluded
+            from Eval 5 trials): IS Sharpe{" "}
+            {formatNumber(variant.benchmark_spy.is_sharpe)} · OOS Sharpe{" "}
+            {formatNumber(variant.benchmark_spy.oos_sharpe)} · Total{" "}
+            {(variant.benchmark_spy.total_return * 100).toFixed(1)}%
+            {variant.excess_oos_sharpe != null &&
+              ` · Strategy excess OOS Sharpe over 3M T-bill: ${formatNumber(variant.excess_oos_sharpe)}`}
+          </p>
+        )}
         {variant.equity_boundaries && (
           <p className="caption">
             Exact boundaries (UTC): IS {variant.equity_boundaries.is_end} · OOS{" "}
@@ -414,6 +435,41 @@ export function TearsheetPage() {
           </p>
         )}
       </section>
+      {variant.yearly_breakdown && variant.yearly_breakdown.length > 0 && (
+        <section className="card">
+          <h2>Yearly net performance breakdown</h2>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Year</th>
+                  <th>Trading days</th>
+                  <th>Net return</th>
+                  <th>Sharpe</th>
+                  <th>Max drawdown</th>
+                </tr>
+              </thead>
+              <tbody>
+                {variant.yearly_breakdown.map((row) => (
+                  <tr key={row.year}>
+                    <td className="mono">{row.year}</td>
+                    <td className="mono">{row.trading_days}</td>
+                    <td
+                      className={`mono ${row.total_return < 0 ? "failed-text" : ""}`}
+                    >
+                      {(row.total_return * 100).toFixed(2)}%
+                    </td>
+                    <td className="mono">{formatNumber(row.sharpe)}</td>
+                    <td className="mono">
+                      {(row.max_drawdown * 100).toFixed(2)}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
       <section className="stack">
         <h2>Strategy evals</h2>
         <div className="table-wrap">

@@ -1,3 +1,4 @@
+import { byokHeaders } from "./byok";
 import type {
   Artifact,
   ArtifactView,
@@ -8,8 +9,11 @@ import type {
   EvalSchema,
   Event,
   GraveyardEntry,
+  IntakeReply,
   LeaderboardRow,
   ObjectData,
+  PlaygroundResult,
+  PlaygroundTemplate,
   Provider,
   RunDetail,
   RunSummary,
@@ -75,8 +79,35 @@ export const api = {
   startRun: (file: File) => {
     const body = new FormData();
     body.append("pdf", file);
-    return request<{ run_id: string }>("/runs", {}, { method: "POST", body });
+    return request<{ run_id: string }>(
+      "/runs",
+      {},
+      { method: "POST", body, headers: byokHeaders() },
+    );
   },
+  intake: (message: string, sessionId?: string) =>
+    request<IntakeReply>(
+      "/intake",
+      {},
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...byokHeaders() },
+        body: JSON.stringify({
+          ...(sessionId ? { session_id: sessionId } : {}),
+          message,
+        }),
+      },
+    ),
+  startSpecRun: (specId: string, spec?: ObjectData) =>
+    request<{ run_id: string }>(
+      "/runs",
+      {},
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...byokHeaders() },
+        body: JSON.stringify({ spec_id: specId, ...(spec ? { spec } : {}) }),
+      },
+    ),
   artifacts: (audit = false, runId?: string) =>
     request<{ artifacts: Artifact[] }>("/artifacts", {
       include_voided: audit,
@@ -128,6 +159,18 @@ export const api = {
     ),
   evals: () => request<EvalSchema>("/evals/schema"),
   profile: () => request<EvalProfile>("/evals/profiles/default"),
+  playgroundTemplates: () =>
+    request<{ templates: PlaygroundTemplate[] }>("/playground/templates"),
+  playgroundRun: (code: string) =>
+    request<PlaygroundResult>(
+      "/playground/run",
+      {},
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      },
+    ),
 };
 
 /** One stream per mounted run. Native EventSource resumes with Last-Event-ID.
