@@ -8,41 +8,43 @@ export interface ByokConfig {
 
 const STORAGE_KEY = "arena-byok-session";
 
-export const DEFAULT_MODELS: Record<LlmProvider, string[]> = {
-  anthropic: [
-    "claude-sonnet-4-20250514",
-    "claude-3-5-sonnet-20241022",
-    "claude-3-5-haiku-20241022",
-  ],
-  openai: ["gpt-4o", "gpt-4o-mini", "o3-mini"],
-};
+export function inferProviderFromKey(
+  apiKey: string,
+): LlmProvider | undefined {
+  const trimmed = apiKey.trim();
+  if (trimmed.startsWith("sk-ant-")) return "anthropic";
+  if (trimmed.startsWith("sk-")) return "openai";
+  return undefined;
+}
 
 export function loadByok(): ByokConfig {
   try {
     const raw = sessionStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<ByokConfig>;
+      const apiKey = parsed.apiKey ?? "";
+      const inferred = inferProviderFromKey(apiKey);
       const provider: LlmProvider =
-        parsed.provider === "openai" ? "openai" : "anthropic";
+        inferred ?? (parsed.provider === "anthropic" ? "anthropic" : "openai");
       return {
         provider,
-        model: parsed.model || DEFAULT_MODELS[provider][0],
-        apiKey: parsed.apiKey || "",
+        model: parsed.model ?? "",
+        apiKey,
       };
     }
   } catch {
     /* Ignore restricted storage environments. */
   }
   return {
-    provider: "anthropic",
-    model: DEFAULT_MODELS.anthropic[0],
+    provider: "openai",
+    model: "",
     apiKey: "",
   };
 }
 
 export function saveByok(config: ByokConfig) {
   try {
-    if (!config.apiKey.trim()) {
+    if (!config.apiKey.trim() && !config.model.trim()) {
       sessionStorage.removeItem(STORAGE_KEY);
     } else {
       sessionStorage.setItem(STORAGE_KEY, JSON.stringify(config));
@@ -54,10 +56,20 @@ export function saveByok(config: ByokConfig) {
 
 export function byokHeaders(): Record<string, string> {
   const cfg = loadByok();
-  if (!cfg.apiKey.trim()) return {};
-  return {
-    "X-LLM-Provider": cfg.provider,
-    "X-LLM-Model": cfg.model,
-    "X-LLM-API-Key": cfg.apiKey.trim(),
-  };
+  const apiKey = cfg.apiKey.trim();
+  const model = cfg.model.trim();
+  if (apiKey) {
+    return {
+      "X-LLM-Provider": inferProviderFromKey(apiKey) ?? cfg.provider,
+      "X-LLM-API-Key": apiKey,
+      ...(model ? { "X-LLM-Model": model } : {}),
+    };
+  }
+  if (model) {
+    return {
+      "X-LLM-Provider": cfg.provider,
+      "X-LLM-Model": model,
+    };
+  }
+  return {};
 }

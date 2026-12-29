@@ -11,6 +11,7 @@ import type {
   GraveyardEntry,
   IntakeReply,
   LeaderboardRow,
+  LlmModelsResponse,
   ObjectData,
   PlaygroundResult,
   PlaygroundTemplate,
@@ -159,6 +160,15 @@ export const api = {
     ),
   evals: () => request<EvalSchema>("/evals/schema"),
   profile: () => request<EvalProfile>("/evals/profiles/default"),
+  llmModels: (override?: { provider?: string; apiKey?: string }) => {
+    const apiKey = override?.apiKey?.trim() ?? "";
+    const headers: Record<string, string> = {};
+    if (apiKey) {
+      headers["X-LLM-API-Key"] = apiKey;
+      if (override?.provider) headers["X-LLM-Provider"] = override.provider;
+    }
+    return request<LlmModelsResponse>("/llm/models", {}, { headers });
+  },
   playgroundTemplates: () =>
     request<{ templates: PlaygroundTemplate[] }>("/playground/templates"),
   playgroundRun: (code: string) =>

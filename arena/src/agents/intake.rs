@@ -166,7 +166,7 @@ Rules:
         .join("\n\n");
 
     let completion = llm
-        .complete("intake", creds, &system_prompt, &conversation, 1500)
+        .complete("intake", creds, &system_prompt, &conversation, 4096)
         .await?;
     let json_text = extract_json_block(&completion.text);
     let parsed: RawIntakeOutput = serde_json::from_str(&json_text).map_err(|e| {

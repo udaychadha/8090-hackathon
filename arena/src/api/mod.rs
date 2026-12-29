@@ -85,6 +85,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/sources", get(runs::list_sources))
         .route("/sources/:source_id", get(runs::get_source))
         .route("/intake", post(intake::post_intake))
+        .route("/llm/models", get(runs::list_llm_models))
         .route("/providers", get(runs::list_providers))
         .route("/providers/:name/key", post(unavailable_endpoint))
         .route("/artifacts", get(empty_artifacts))

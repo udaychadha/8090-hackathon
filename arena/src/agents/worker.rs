@@ -51,7 +51,7 @@ pub async fn generate_variant_code(
         spec.universe
     );
     let completion = llm
-        .complete(&format!("worker_{lane}"), creds, &system, &user, 2200)
+        .complete(&format!("worker_{lane}"), creds, &system, &user, 4096)
         .await?;
     Ok((extract_code_block(&completion.text), completion.usage))
 }
@@ -84,7 +84,7 @@ pub async fn repair_variant_code(
         })
     );
     let completion = llm
-        .complete(&format!("heal_{lane}_{attempt}"), creds, &system, &user, 2200)
+        .complete(&format!("heal_{lane}_{attempt}"), creds, &system, &user, 4096)
         .await?;
     Ok((extract_code_block(&completion.text), completion.usage))
 }

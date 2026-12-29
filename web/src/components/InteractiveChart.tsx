@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { PointerEvent, RefObject } from "react";
+import type { PointerEvent, ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { formatNumber } from "../evidence";
 
@@ -19,6 +19,15 @@ export interface ChartModel {
   primary: number;
   isEnd: string | null;
   caption: string;
+  formatY?: (value: number) => string;
+  baseline?: number;
+  controls?: ReactNode;
+}
+
+function seriesKind(className: string): "gross" | "benchmark" | "net" {
+  if (className === "line-gross") return "gross";
+  if (className === "line-benchmark") return "benchmark";
+  return "net";
 }
 
 function nearest(points: ChartPoint[], time: number) {
@@ -62,7 +71,7 @@ function Plot({
   const low = Math.min(...values),
     high = Math.max(...values);
   const padding = (high - low) * 0.08 || Math.max(Math.abs(low) * 0.02, 0.01);
-  const left = 58,
+  const left = 68,
     right = size.width - 24,
     top = 32;
   const bottom = size.height - (model.kind === "dataset" ? 80 : 45);
@@ -165,11 +174,25 @@ function Plot({
                     y2={y(value)}
                   />
                   <text x={left - 8} y={y(value) + 4} textAnchor="end">
-                    {formatNumber(value, high - low < 0.05 ? 4 : 2)}
+                    {model.formatY
+                      ? model.formatY(value)
+                      : formatNumber(value, high - low < 0.05 ? 4 : 2)}
                   </text>
                 </g>
               );
             })}
+            {model.baseline != null &&
+              model.baseline >= low - padding &&
+              model.baseline <= high + padding && (
+                <line
+                  aria-hidden="true"
+                  className="baseline-zero"
+                  x1={left}
+                  x2={right}
+                  y1={y(model.baseline)}
+                  y2={y(model.baseline)}
+                />
+              )}
             {Number.isFinite(boundaryTime) &&
               boundaryTime >= start &&
               boundaryTime <= end && (
@@ -204,7 +227,14 @@ function Plot({
                   />
                 ),
               )}
-            {model.series.map((series, index) => (
+            {[
+              ...model.series
+                .map((series, index) => ({ series, index }))
+                .filter(({ index }) => index !== model.primary),
+              ...model.series
+                .map((series, index) => ({ series, index }))
+                .filter(({ index }) => index === model.primary),
+            ].map(({ series, index }) => (
               <path
                 key={series.label}
                 className={series.className}
@@ -221,7 +251,7 @@ function Plot({
               model.series.map((series, index) => (
                 <circle
                   key={series.label}
-                  className="chart-single-point"
+                  className={`chart-single-point point-${seriesKind(series.className)}`}
                   cx={x(start)}
                   cy={y(points[0].values[index])}
                   r={4}
@@ -254,7 +284,7 @@ function Plot({
                 {active.values.map((value, index) => (
                   <circle
                     key={index}
-                    className={`chart-point ${index === model.primary ? "primary-point" : "secondary-point"}`}
+                    className={`chart-point ${index === model.primary ? "primary-point" : "secondary-point"} point-${seriesKind(model.series[index].className)}`}
                     cx={cursorX}
                     cy={y(value)}
                     r={5}
@@ -304,10 +334,7 @@ function Legend({ model }: { model: ChartModel }) {
   return (
     <div className="chart-legend">
       {model.series.map((series) => (
-        <span
-          key={series.label}
-          className={series.className === "line-gross" ? "gross" : "net"}
-        >
+        <span key={series.label} className={seriesKind(series.className)}>
           {series.label}
         </span>
       ))}
@@ -353,7 +380,10 @@ function ExpandedChart({
           Close ×
         </button>
       </div>
-      <Legend model={model} />
+      <div className="chart-toolbar">
+        <Legend model={model} />
+        {model.controls}
+      </div>
       <div className="chart-frame">
         <Plot model={model} expanded />
       </div>
@@ -369,14 +399,17 @@ export function InteractiveChart({ model }: { model: ChartModel }) {
     <div className="interactive-chart-panel">
       <div className="chart-toolbar">
         <Legend model={model} />
-        <button
-          ref={expandButton}
-          className="chart-expand"
-          onClick={() => setExpanded(true)}
-          aria-label={`Expand ${model.kind} chart`}
-        >
-          <span aria-hidden="true">⤢</span> Expand
-        </button>
+        <div className="chart-toolbar-actions">
+          {model.controls}
+          <button
+            ref={expandButton}
+            className="chart-expand"
+            onClick={() => setExpanded(true)}
+            aria-label={`Expand ${model.kind} chart`}
+          >
+            <span aria-hidden="true">⤢</span> Expand
+          </button>
+        </div>
       </div>
       <div className="chart-frame">
         <Plot model={model} />

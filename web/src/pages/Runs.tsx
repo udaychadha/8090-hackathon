@@ -7,7 +7,7 @@ import {
 } from "react-router-dom";
 import { api, subscribeRun } from "../api";
 import {
-  DEFAULT_MODELS,
+  inferProviderFromKey,
   loadByok,
   saveByok,
   type ByokConfig,
@@ -22,7 +22,13 @@ import {
   mergeEvents,
 } from "../evidence";
 import { useResource } from "../hooks";
-import type { Event, IntakeReply, ObjectData, RunSummary } from "../types";
+import type {
+  Event,
+  IntakeReply,
+  LlmModelsResponse,
+  ObjectData,
+  RunSummary,
+} from "../types";
 import { ArtifactLinks } from "../components/Artifacts";
 import {
   AuditToggle,
@@ -577,6 +583,10 @@ export function NewRunPage() {
   // BYOK state (sessionStorage only; never persisted server-side)
   const [byok, setByok] = useState<ByokConfig>(() => loadByok());
   const [showKey, setShowKey] = useState(false);
+  const [modelsInfo, setModelsInfo] = useState<LlmModelsResponse | null>(null);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const modelsReqSeq = useRef(0);
 
   // English Intake state (prompt -> StrategySpec -> live backtest)
   const [prompt, setPrompt] = useState("");
@@ -593,12 +603,103 @@ export function NewRunPage() {
 
   function updateByok(patch: Partial<ByokConfig>) {
     const next: ByokConfig = { ...byok, ...patch };
+    if (patch.apiKey !== undefined) {
+      const inferred = inferProviderFromKey(patch.apiKey);
+      if (inferred) {
+        next.provider = inferred;
+      }
+    }
     if (patch.provider && patch.provider !== byok.provider) {
-      next.model = DEFAULT_MODELS[patch.provider][0];
+      next.model = "";
     }
     setByok(next);
     saveByok(next);
   }
+
+  async function refreshModels(target: ByokConfig = byok) {
+    const seq = ++modelsReqSeq.current;
+    setModelsLoading(true);
+    setModelsError(null);
+    try {
+      const apiKey = target.apiKey.trim();
+      const data = await api.llmModels(
+        apiKey ? { provider: target.provider, apiKey } : undefined,
+      );
+      if (seq !== modelsReqSeq.current) return;
+      setModelsInfo(data);
+      const next: ByokConfig = { ...target };
+      const available = apiKey
+        ? data.models.filter((m) => m.provider === next.provider)
+        : data.models;
+      if (data.default_provider === "anthropic" || data.default_provider === "openai") {
+        if (!apiKey && !next.model.trim()) {
+          next.provider = data.default_provider;
+        }
+      }
+      if (apiKey) {
+        if (!next.model.trim() || !available.some((m) => m.id === next.model)) {
+          next.model = available[0]?.id ?? "";
+        }
+      } else if (next.model.trim()) {
+        const matched = data.models.find((m) => m.id === next.model);
+        if (!matched) {
+          next.model = "";
+        } else if (
+          matched.provider === "anthropic" ||
+          matched.provider === "openai"
+        ) {
+          next.provider = matched.provider;
+        }
+      }
+      setByok(next);
+      saveByok(next);
+    } catch (e) {
+      if (seq !== modelsReqSeq.current) return;
+      setModelsError(
+        e instanceof Error
+          ? e.message
+          : "Could not load models from the API key.",
+      );
+    } finally {
+      if (seq === modelsReqSeq.current) {
+        setModelsLoading(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    void refreshModels(byok);
+    // Load models for the initial session/server key once on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const visibleModels = (modelsInfo?.models ?? []).filter((m) =>
+    byok.apiKey.trim() ? m.provider === byok.provider : true,
+  );
+  const envDefaultSummary = (() => {
+    const roles = modelsInfo?.configured_roles ?? {};
+    const unique = [...new Set(Object.values(roles))];
+    if (unique.length > 0) return unique.join(" / ");
+    return modelsInfo?.default_model ?? "";
+  })();
+  const modelChipLabel = (() => {
+    const hasKey = Boolean(byok.apiKey.trim());
+    if (hasKey) {
+      return byok.model.trim()
+        ? `${byok.provider} · ${byok.model}`
+        : `${byok.provider} · select model`;
+    }
+    if (byok.model.trim()) {
+      return `${byok.provider} · ${byok.model} (override)`;
+    }
+    if (envDefaultSummary) {
+      return `server .env · ${envDefaultSummary}`;
+    }
+    if (modelsInfo?.source === "byok_required") {
+      return "BYOK key required";
+    }
+    return modelsLoading ? "Loading models…" : "Server .env default";
+  })();
 
   function selectFile(candidate: File | undefined) {
     setError(null);
@@ -694,7 +795,7 @@ export function NewRunPage() {
       <section className="card" style={{ marginBottom: "1rem" }}>
         <div className="row between">
           <h2>Model key (BYOK)</h2>
-          <Chip>{byok.apiKey.trim() ? `${byok.provider} · ${byok.model}` : "Optional / Server default"}</Chip>
+          <Chip>{modelChipLabel}</Chip>
         </div>
         <div className="row" style={{ gap: "0.75rem", flexWrap: "wrap", alignItems: "flex-end" }}>
           <label className="stack" style={{ gap: "0.25rem" }}>
@@ -702,27 +803,66 @@ export function NewRunPage() {
             <select
               aria-label="LLM provider"
               value={byok.provider}
-              onChange={(e) =>
-                updateByok({ provider: e.target.value as LlmProvider })
-              }
+              onChange={(e) => {
+                const provider = e.target.value as LlmProvider;
+                const next: ByokConfig = { ...byok, provider, model: "" };
+                setByok(next);
+                saveByok(next);
+                if (next.apiKey.trim()) void refreshModels(next);
+              }}
             >
-              <option value="anthropic">Anthropic</option>
               <option value="openai">OpenAI</option>
+              <option value="anthropic">Anthropic</option>
             </select>
           </label>
-          <label className="stack" style={{ gap: "0.25rem", minWidth: "220px" }}>
-            <span className="caption">Model</span>
-            <select
-              aria-label="LLM model"
-              value={byok.model}
-              onChange={(e) => updateByok({ model: e.target.value })}
-            >
-              {DEFAULT_MODELS[byok.provider].map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
+          <label className="stack" style={{ gap: "0.25rem", minWidth: "260px" }}>
+            <span className="caption">
+              Model {modelsLoading ? "(loading…)" : "(from active key)"}
+            </span>
+            {visibleModels.length > 0 ? (
+              <select
+                aria-label="LLM model"
+                value={byok.model}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  const chosen = visibleModels.find((m) => m.id === value);
+                  const next: ByokConfig = {
+                    ...byok,
+                    model: value,
+                    ...(chosen &&
+                    (chosen.provider === "openai" ||
+                      chosen.provider === "anthropic")
+                      ? { provider: chosen.provider }
+                      : {}),
+                  };
+                  setByok(next);
+                  saveByok(next);
+                }}
+              >
+                {!byok.apiKey.trim() && modelsInfo?.source === "server_env" && (
+                  <option value="">
+                    Server .env defaults
+                    {envDefaultSummary ? ` (${envDefaultSummary})` : ""}
+                  </option>
+                )}
+                {visibleModels.map((m) => (
+                  <option key={`${m.provider}:${m.id}`} value={m.id}>
+                    {!byok.apiKey.trim() &&
+                    (modelsInfo?.providers.length ?? 0) > 1
+                      ? `${m.provider}:${m.label}`
+                      : m.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                aria-label="LLM model"
+                type="text"
+                value={byok.model}
+                placeholder="Enter key and click Load models"
+                onChange={(e) => updateByok({ model: e.target.value })}
+              />
+            )}
           </label>
           <label className="stack" style={{ gap: "0.25rem", flex: 1, minWidth: "240px" }}>
             <span className="caption">API key (kept in browser session only)</span>
@@ -739,14 +879,30 @@ export function NewRunPage() {
               />
               <button
                 type="button"
+                disabled={modelsLoading}
+                onClick={() => void refreshModels(byok)}
+              >
+                {modelsLoading ? "Loading…" : "Load models"}
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowKey((prev) => !prev)}
               >
                 {showKey ? "Hide" : "Show"}
               </button>
-              {byok.apiKey && (
+              {(byok.apiKey || byok.model) && (
                 <button
                   type="button"
-                  onClick={() => updateByok({ apiKey: "" })}
+                  onClick={() => {
+                    const cleared: ByokConfig = {
+                      ...byok,
+                      apiKey: "",
+                      model: "",
+                    };
+                    setByok(cleared);
+                    saveByok(cleared);
+                    void refreshModels(cleared);
+                  }}
                 >
                   Clear
                 </button>
@@ -754,10 +910,21 @@ export function NewRunPage() {
             </div>
           </label>
         </div>
+        {modelsError && (
+          <div style={{ marginTop: "0.5rem" }}>
+            <ErrorState message={modelsError} />
+          </div>
+        )}
+        {modelsInfo?.warnings && modelsInfo.warnings.length > 0 && (
+          <p className="caption failed-text" style={{ marginTop: "0.5rem" }}>
+            {modelsInfo.warnings.join(" · ")}
+          </p>
+        )}
         <p className="caption" style={{ marginTop: "0.5rem" }}>
-          Browsing runs, leaderboard, graveyard, and evals is always free. Your
-          key stays in <code>sessionStorage</code>, is sent per request via HTTP
-          headers, and is never logged or saved on the server.
+          Browsing runs, leaderboard, graveyard, and evals is always free. Models
+          are fetched live from your active key via <code>/api/llm/models</code>.
+          Your key stays in <code>sessionStorage</code>, is sent per request via
+          HTTP headers, and is never logged or saved on the server.
         </p>
       </section>
 

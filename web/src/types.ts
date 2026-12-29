@@ -331,3 +331,17 @@ export interface Provider {
   connected: boolean;
   covers: string[];
 }
+export interface LlmModelInfo {
+  provider: string;
+  id: string;
+  label: string;
+}
+export interface LlmModelsResponse {
+  source: "byok" | "server_env" | "byok_required";
+  providers: string[];
+  models: LlmModelInfo[];
+  configured_roles: Record<string, string>;
+  default_provider: string | null;
+  default_model: string | null;
+  warnings?: string[];
+}

@@ -27,7 +27,7 @@ use crate::evals::lookahead::{lookahead_eval, LookaheadError};
 use crate::evals::{
     compute_excess_oos_sharpe, compute_spy_benchmark, evaluate, EvalReport, RhaiStrategyRunner,
 };
-use crate::llm::{CompletionUsage, LlmClient, LlmCredentials};
+use crate::llm::{CompletionUsage, LlmClient, RunCredentials};
 use crate::store::RecordStore;
 
 pub enum RunInput {
@@ -40,7 +40,7 @@ pub struct RunContext {
     pub data_dir: PathBuf,
     pub store: RecordStore,
     pub llm: LlmClient,
-    pub creds: LlmCredentials,
+    pub creds: RunCredentials,
 }
 
 struct LaneOutcome {
@@ -115,7 +115,14 @@ pub async fn execute_run(ctx: RunContext, run_id: String, input: RunInput) {
                 None,
                 json!({}),
             );
-            match extract_paper_spec(&ctx.llm, &ctx.creds, &ctx.data_dir, &bytes, &filename).await {
+            let extractor_creds = match ctx.creds.for_role("extractor") {
+                Ok(c) => c,
+                Err(err) => {
+                    fail_run(&ctx.store, &run_id, run_record, "ConfigError", &err.to_string(), usages, started);
+                    return;
+                }
+            };
+            match extract_paper_spec(&ctx.llm, &extractor_creds, &ctx.data_dir, &bytes, &filename).await {
                 Ok((s, u)) => {
                     usages.push(u);
                     let _ = ctx.store.emit_event(
@@ -318,25 +325,38 @@ pub async fn execute_run(ctx: RunContext, run_id: String, input: RunInput) {
             Some(&o.lane),
             json!({}),
         );
-        let critique_text = match run_critic(&ctx.llm, &ctx.creds, &spec, &o.lane).await {
-            Ok((text, u)) => {
-                usages.push(u);
-                let _ = ctx.store.emit_event(
-                    &run_id,
-                    "critic",
-                    "passed",
-                    "Qualitative review topics recorded",
-                    Some(&o.lane),
-                    json!({}),
-                );
-                Some(text)
-            }
+        let critique_text = match ctx.creds.for_role("critic") {
+            Ok(critic_creds) => match run_critic(&ctx.llm, &critic_creds, &spec, &o.lane).await {
+                Ok((text, u)) => {
+                    usages.push(u);
+                    let _ = ctx.store.emit_event(
+                        &run_id,
+                        "critic",
+                        "passed",
+                        "Qualitative review topics recorded",
+                        Some(&o.lane),
+                        json!({}),
+                    );
+                    Some(text)
+                }
+                Err(_) => {
+                    let _ = ctx.store.emit_event(
+                        &run_id,
+                        "critic",
+                        "info",
+                        "Qualitative review skipped",
+                        Some(&o.lane),
+                        json!({}),
+                    );
+                    None
+                }
+            },
             Err(_) => {
                 let _ = ctx.store.emit_event(
                     &run_id,
                     "critic",
                     "info",
-                    "Qualitative review skipped",
+                    "Qualitative review skipped (critic model not configured)",
                     Some(&o.lane),
                     json!({}),
                 );
@@ -538,7 +558,33 @@ async fn run_lane(
         json!({}),
     );
 
-    let mut code = match generate_variant_code(&ctx.llm, &ctx.creds, spec, lane, lane_instruction).await {
+    let worker_creds = match ctx.creds.for_role("worker") {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = ctx.store.emit_event(
+                run_id,
+                "worker",
+                "failed",
+                &format!("Worker config failed: {err}"),
+                Some(lane),
+                json!({}),
+            );
+            return LaneOutcome {
+                lane: lane.to_string(),
+                variant_id,
+                code: None,
+                params_json: None,
+                status: "BUG_UNRESOLVED".to_string(),
+                evals_passed: 0,
+                reached_eval_2: false,
+                report: None,
+                usages,
+                notes: vec![format!("Worker config failed: {err}")],
+            };
+        }
+    };
+
+    let mut code = match generate_variant_code(&ctx.llm, &worker_creds, spec, lane, lane_instruction).await {
         Ok((c, u)) => {
             usages.push(u);
             let _ = ctx.store.emit_event(
@@ -642,7 +688,7 @@ async fn run_lane(
                     json!({"attempt": next_attempt}),
                 );
 
-                match repair_variant_code(&ctx.llm, &ctx.creds, spec, lane, &code, &err_msg, next_attempt).await {
+                match repair_variant_code(&ctx.llm, &worker_creds, spec, lane, &code, &err_msg, next_attempt).await {
                     Ok((fixed_code, u)) => {
                         usages.push(u);
                         code = fixed_code;

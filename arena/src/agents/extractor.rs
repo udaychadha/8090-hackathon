@@ -99,7 +99,7 @@ Pick symbols strictly from the available local universe for that frequency."#,
 
     let user_prompt = format!("Filename: {filename}\n\nPaper text:\n{truncated}");
     let completion = llm
-        .complete("extractor", creds, &system_prompt, &user_prompt, 2000)
+        .complete("extractor", creds, &system_prompt, &user_prompt, 4096)
         .await?;
     let raw: RawExtractedSpec = serde_json::from_str(&extract_json_block(&completion.text))
         .map_err(|e| LlmError::Response(format!("Extractor returned invalid JSON: {e}")))?;

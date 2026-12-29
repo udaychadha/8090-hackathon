@@ -72,7 +72,7 @@ pub async fn run_critic(
     })
     .to_string();
 
-    let completion = llm.complete("critic", creds, system, &user, 256).await?;
+    let completion = llm.complete("critic", creds, system, &user, 512).await?;
     let parsed: Result<TopicSelection, _> =
         serde_json::from_str(&extract_json_block(&completion.text));
 

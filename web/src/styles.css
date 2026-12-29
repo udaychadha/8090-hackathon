@@ -840,16 +840,28 @@ details[open] > summary {
   stroke: var(--muted);
   stroke-dasharray: 5 5;
 }
+.chart .baseline-zero {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+}
 .chart .line-gross {
   fill: none;
-  stroke: var(--muted);
+  stroke: var(--chart-gross);
   stroke-width: 2;
-  stroke-dasharray: 6 5;
+  stroke-dasharray: 6 4;
+  opacity: 0.9;
 }
 .chart .line-net {
   fill: none;
-  stroke: var(--fg);
+  stroke: var(--chart-net);
   stroke-width: 2.5;
+}
+.chart .line-benchmark {
+  fill: none;
+  stroke: var(--chart-benchmark);
+  stroke-width: 2;
+  opacity: 0.9;
 }
 .chart .holdout {
   fill: var(--surface-hover);
@@ -864,11 +876,15 @@ details[open] > summary {
 }
 .chart-legend .gross:before {
   content: "┄ ";
-  color: var(--muted);
+  color: var(--chart-gross);
 }
 .chart-legend .net:before {
   content: "━ ";
-  color: var(--fg);
+  color: var(--chart-net);
+}
+.chart-legend .benchmark:before {
+  content: "━ ";
+  color: var(--chart-benchmark);
 }
 .chart-caption {
   text-align: center;
@@ -886,6 +902,32 @@ details[open] > summary {
 .chart-toolbar .chart-legend {
   flex-wrap: wrap;
   gap: var(--s3);
+}
+.chart-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+.chart-mode-toggle {
+  display: inline-flex;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-small);
+  overflow: hidden;
+  background: var(--inset);
+}
+.chart-mode-toggle button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font: var(--caption) var(--mono);
+  padding: var(--s1) var(--s2);
+  white-space: nowrap;
+}
+.chart-mode-toggle button[aria-pressed="true"] {
+  background: var(--accent-quiet);
+  color: var(--fg);
 }
 .chart-expand {
   white-space: nowrap;
@@ -929,6 +971,18 @@ details[open] > summary {
 }
 .chart-point.secondary-point {
   fill: var(--muted);
+}
+.chart-point.point-net,
+.chart-single-point.point-net {
+  fill: var(--chart-net);
+}
+.chart-point.point-gross,
+.chart-single-point.point-gross {
+  fill: var(--chart-gross);
+}
+.chart-point.point-benchmark,
+.chart-single-point.point-benchmark {
+  fill: var(--chart-benchmark);
 }
 .chart-tooltip {
   position: absolute;

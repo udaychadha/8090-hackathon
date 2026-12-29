@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { NewRunPage } from "../src/pages/Runs";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  sessionStorage.clear();
+});
 function Destination() {
   return <p>Opened {useParams().runId}</p>;
 }
@@ -17,11 +20,32 @@ function page() {
     </MemoryRouter>,
   );
 }
+function modelsResponse(body: object) {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
 describe("paper submission", () => {
-  it("rejects non-PDF and over-limit files before sending anything", () => {
-    const fetch = vi.fn();
+  it("rejects non-PDF and over-limit files before sending anything", async () => {
+    const fetch = vi.fn(async (path: string) => {
+      if (path === "/api/llm/models") {
+        return modelsResponse({
+          source: "byok_required",
+          providers: [],
+          models: [],
+          configured_roles: {},
+          default_provider: null,
+          default_model: null,
+        });
+      }
+      throw new Error(`Unexpected fetch to ${path}`);
+    });
     vi.stubGlobal("fetch", fetch);
     page();
+    await waitFor(() =>
+      expect(fetch).toHaveBeenCalledWith("/api/llm/models", expect.anything()),
+    );
     fireEvent.change(screen.getByLabelText("Choose paper PDF"), {
       target: { files: [new File(["text"], "idea.csv")] },
     });
@@ -35,13 +59,31 @@ describe("paper submission", () => {
       target: { files: [large] },
     });
     expect(screen.getByRole("alert")).toHaveTextContent("30 MB or smaller");
-    expect(fetch).not.toHaveBeenCalled();
+    expect(
+      fetch.mock.calls.some(([path]) => path === "/api/runs"),
+    ).toBe(false);
   });
   it("posts the selected PDF once and navigates using the durable run ID", async () => {
     let sent: FormData | undefined;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (path: string, init: RequestInit) => {
+        if (path === "/api/llm/models") {
+          return modelsResponse({
+            source: "server_env",
+            providers: ["openai"],
+            models: [
+              { provider: "openai", id: "gpt-6-astra", label: "gpt-6-astra" },
+              { provider: "openai", id: "gpt-6.1-sol", label: "gpt-6.1-sol" },
+            ],
+            configured_roles: {
+              extractor: "openai:gpt-6-astra",
+              worker: "openai:gpt-6.1-sol",
+            },
+            default_provider: "openai",
+            default_model: "gpt-6.1-sol",
+          });
+        }
         expect(path).toBe("/api/runs");
         expect(init.method).toBe("POST");
         sent = init.body as FormData;
@@ -65,13 +107,22 @@ describe("paper submission", () => {
   it("keeps the selected paper and surfaces an API conflict without claiming a run", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(
-        async () =>
-          new Response(
-            JSON.stringify({ detail: "A local run is already active" }),
-            { status: 409, headers: { "Content-Type": "application/json" } },
-          ),
-      ),
+      vi.fn(async (path: string) => {
+        if (path === "/api/llm/models") {
+          return modelsResponse({
+            source: "byok_required",
+            providers: [],
+            models: [],
+            configured_roles: {},
+            default_provider: null,
+            default_model: null,
+          });
+        }
+        return new Response(
+          JSON.stringify({ detail: "A local run is already active" }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        );
+      }),
     );
     page();
     fireEvent.change(screen.getByLabelText("Choose paper PDF"), {
@@ -89,12 +140,36 @@ describe("paper submission", () => {
     ).toBeEnabled();
   });
 
-  it("drafts a StrategySpec from a plain-English prompt with BYOK headers and launches a run", async () => {
-    const calls: { path: string; headers: HeadersInit | undefined }[] = [];
+  it("loads models from the BYOK key without hardcoded gpt-4o defaults and sends the selected model", async () => {
+    const calls: { path: string; headers: Record<string, string> }[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (path: string, init: RequestInit) => {
-        calls.push({ path, headers: init.headers });
+      vi.fn(async (path: string, init?: RequestInit) => {
+        const hdrs = (init?.headers ?? {}) as Record<string, string>;
+        calls.push({ path, headers: hdrs });
+        if (path === "/api/llm/models") {
+          if (hdrs["X-LLM-API-Key"] === "sk-live-test-key") {
+            return modelsResponse({
+              source: "byok",
+              providers: ["openai"],
+              models: [
+                { provider: "openai", id: "gpt-6.1-sol", label: "gpt-6.1-sol" },
+                { provider: "openai", id: "gpt-6-astra", label: "gpt-6-astra" },
+              ],
+              configured_roles: {},
+              default_provider: "openai",
+              default_model: "gpt-6.1-sol",
+            });
+          }
+          return modelsResponse({
+            source: "byok_required",
+            providers: [],
+            models: [],
+            configured_roles: {},
+            default_provider: null,
+            default_model: null,
+          });
+        }
         if (path === "/api/intake") {
           return new Response(
             JSON.stringify({
@@ -127,9 +202,21 @@ describe("paper submission", () => {
       }),
     );
     page();
+    await screen.findByRole("button", { name: "Load models" });
     fireEvent.change(screen.getByLabelText("API key"), {
-      target: { value: "sk-ant-test-key" },
+      target: { value: "sk-live-test-key" },
     });
+    fireEvent.click(screen.getByRole("button", { name: "Load models" }));
+
+    let select!: HTMLSelectElement;
+    await waitFor(() => {
+      const el = screen.getByLabelText("LLM model");
+      expect(el.tagName).toBe("SELECT");
+      select = el as HTMLSelectElement;
+      expect(select.value).toBe("gpt-6.1-sol");
+    });
+    expect(select.innerHTML).not.toContain("gpt-4o");
+
     fireEvent.change(screen.getByLabelText("Describe a strategy"), {
       target: { value: "Vol-scaled momentum on SPY and QQQ" },
     });
@@ -141,9 +228,12 @@ describe("paper submission", () => {
       screen.getByRole("button", { name: "▷ Run strategy in arena" }),
     );
     await screen.findByText("Opened r_prompt_run");
-    expect(calls.map((c) => c.path)).toEqual(["/api/intake", "/api/runs"]);
-    expect(
-      (calls[0].headers as Record<string, string>)["X-LLM-API-Key"],
-    ).toBe("sk-ant-test-key");
+
+    const intakeCall = calls.find((c) => c.path === "/api/intake");
+    const runCall = calls.find((c) => c.path === "/api/runs");
+    expect(intakeCall?.headers["X-LLM-API-Key"]).toBe("sk-live-test-key");
+    expect(intakeCall?.headers["X-LLM-Model"]).toBe("gpt-6.1-sol");
+    expect(runCall?.headers["X-LLM-API-Key"]).toBe("sk-live-test-key");
+    expect(runCall?.headers["X-LLM-Model"]).toBe("gpt-6.1-sol");
   });
 });

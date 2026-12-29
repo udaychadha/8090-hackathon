@@ -12,9 +12,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::agents::spec::StrategySpec;
-use crate::api::state::{api_err, resolve_credentials, ApiResult, AppState};
+use crate::api::state::{api_err, infer_provider, resolve_run_credentials, ApiResult, AppState};
 use crate::config::SCHEMA_VERSION;
 use crate::evals::{compute_spy_benchmark, compute_yearly_breakdown};
+use crate::llm::{LlmCredentials, ModelInfo};
 use crate::orchestrator::{execute_run, reserve_run, RunContext, RunInput};
 use crate::store::views::{
     build_run_steps, build_variant_steps, load_variant_evals, project_graveyard_entry,
@@ -609,6 +610,107 @@ pub async fn list_providers() -> Json<Value> {
     }))
 }
 
+pub async fn list_llm_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Value>> {
+    let byok_key = headers
+        .get("x-llm-api-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(api_key) = byok_key {
+        let provider = infer_provider(&headers, api_key)?;
+        let models = state
+            .llm
+            .list_models(provider, api_key)
+            .await
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+        let default_model = models.first().map(|m| m.id.clone());
+        return Ok(Json(json!({
+            "source": "byok",
+            "providers": [provider.as_str()],
+            "models": models,
+            "configured_roles": {},
+            "default_provider": provider.as_str(),
+            "default_model": default_model,
+            "warnings": [],
+        })));
+    }
+
+    if !state.config.allow_server_keys {
+        return Ok(Json(json!({
+            "source": "byok_required",
+            "providers": [],
+            "models": [],
+            "configured_roles": {},
+            "default_provider": Value::Null,
+            "default_model": Value::Null,
+            "warnings": [],
+        })));
+    }
+
+    let configured_roles = LlmCredentials::configured_env_roles();
+    let server_keys = LlmCredentials::server_api_keys();
+    let mut providers = Vec::new();
+    let mut warnings = Vec::new();
+    let mut seen = std::collections::HashSet::<(String, String)>::new();
+    let mut models: Vec<ModelInfo> = Vec::new();
+
+    // Put explicitly configured .env role models first so they are always visible and selectable.
+    for spec in configured_roles.values() {
+        if let Ok((prov, model_id)) = LlmCredentials::parse_model_spec(spec, "env") {
+            let key = (prov.as_str().to_string(), model_id.clone());
+            if seen.insert(key) {
+                models.push(ModelInfo {
+                    provider: prov.as_str().to_string(),
+                    label: model_id.clone(),
+                    id: model_id,
+                });
+            }
+        }
+    }
+
+    for (prov, key) in server_keys {
+        providers.push(prov.as_str().to_string());
+        match state.llm.list_models(prov, &key).await {
+            Ok(list) => {
+                for m in list {
+                    if seen.insert((m.provider.clone(), m.id.clone())) {
+                        models.push(m);
+                    }
+                }
+            }
+            Err(err) => {
+                warnings.push(err.to_string());
+            }
+        }
+    }
+
+    let default_spec = configured_roles
+        .get("worker")
+        .or_else(|| configured_roles.get("extractor"))
+        .and_then(|s| LlmCredentials::parse_model_spec(s, "env").ok());
+    let (default_provider, default_model) = match default_spec {
+        Some((p, m)) => (Some(p.as_str().to_string()), Some(m)),
+        None => (
+            models.first().map(|m| m.provider.clone()),
+            models.first().map(|m| m.id.clone()),
+        ),
+    };
+
+    Ok(Json(json!({
+        "source": "server_env",
+        "providers": providers,
+        "models": models,
+        "configured_roles": configured_roles,
+        "default_provider": default_provider,
+        "default_model": default_model,
+        "warnings": warnings,
+    })))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct StartSpecRunBody {
     pub spec_id: Option<String>,
@@ -622,7 +724,7 @@ pub async fn start_run_json(
     headers: HeaderMap,
     Json(body): Json<StartSpecRunBody>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let creds = resolve_credentials(&state, &headers, "worker")?;
+    let creds = resolve_run_credentials(&state, &headers, "worker")?;
     let spec: StrategySpec = if let Some(s) = body.spec {
         s
     } else if let Some(sid) = body.spec_id {
@@ -675,7 +777,7 @@ pub async fn start_run_pdf(
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let creds = resolve_credentials(&state, &headers, "extractor")?;
+    let creds = resolve_run_credentials(&state, &headers, "extractor")?;
     let mut pdf_bytes: Option<Vec<u8>> = None;
     let mut filename = "paper.pdf".to_string();
 
